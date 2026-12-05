@@ -1808,7 +1808,8 @@ export default function App() {
     );
   }
 
-  const accountName = authUser.user_metadata?.full_name || appState.settings.userName || authUser.email;
+  const accountName = authUser.user_metadata?.full_name || authUser.email || 'Learner';
+  const profileInitial = (accountName || authUser.email || 'U').charAt(0).toUpperCase();
   const syncLabel = syncStatus === 'saving' ? 'Saving changes…' : syncStatus === 'error' ? 'Cloud sync failed' : 'All changes synced';
 
   return (
@@ -2044,6 +2045,25 @@ export default function App() {
       ==================================================================== */}
       <main className="flex-1 pb-24 md:pb-10 overflow-x-hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
+          <section className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-sm font-bold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                {profileInitial}
+              </div>
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Signed in as</p>
+                <p className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">{accountName}</p>
+                <p className="truncate text-xs text-slate-500 dark:text-slate-400">{authUser.email}</p>
+              </div>
+            </div>
+            <button
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-semibold text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-rose-900 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
+            >
+              <LogOut className="h-4 w-4" />
+              Sign out
+            </button>
+          </section>
           {syncStatus === 'error' && (
             <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-200">
               <span>Cloud sync failed: {syncError} Your changes are still cached in this browser.</span>
