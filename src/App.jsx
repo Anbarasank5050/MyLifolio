@@ -1953,36 +1953,39 @@ export default function App() {
             title={syncLabel}
             className={`h-2 w-2 shrink-0 rounded-full ${syncStatus === 'error' ? 'bg-rose-500' : syncStatus === 'saving' ? 'bg-amber-400' : 'bg-emerald-500'}`}
           />
-          <button
-            onClick={handleSignOut}
-            className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-slate-800"
-            title="Sign out"
-            aria-label="Sign out"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
         </div>
 
         {/* Footer Settings & Theme Toggle */}
-        <div className="p-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="p-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              onClick={() => setSettingsOpen(true)}
+              className="flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            >
+              <Settings className="w-4 h-4" />
+              {!sidebarCollapsed && <span>Backup & Settings</span>}
+            </button>
+            <button
+              onClick={() =>
+                setAppState((prev) => ({
+                  ...prev,
+                  settings: { ...prev.settings, darkMode: !prev.settings.darkMode }
+                }))
+              }
+              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              title="Toggle Dark Mode"
+            >
+              {appState.settings.darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
           <button
-            onClick={() => setSettingsOpen(true)}
-            className="flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            onClick={handleSignOut}
+            className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-200 py-2 text-xs font-semibold text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-rose-900 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
+            title="Sign out of your account"
+            aria-label="Sign out"
           >
-            <Settings className="w-4 h-4" />
-            {!sidebarCollapsed && <span>Backup & Settings</span>}
-          </button>
-          <button
-            onClick={() =>
-              setAppState((prev) => ({
-                ...prev,
-                settings: { ...prev.settings, darkMode: !prev.settings.darkMode }
-              }))
-            }
-            className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-            title="Toggle Dark Mode"
-          >
-            {appState.settings.darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+            <LogOut className="h-4 w-4" />
+            {!sidebarCollapsed && <span>Sign out</span>}
           </button>
         </div>
       </aside>
