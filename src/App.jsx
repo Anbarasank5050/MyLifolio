@@ -5267,7 +5267,7 @@ function PdfExportCentreView({ appState, hierarchy, showToast }) {
     if (selectedScopeId === 'ALL') return 'Complete Personal Learning Study Book';
     const node = hierarchy.byId.get(selectedScopeId);
     if (!node) return 'Study Book';
-    return `${hierarchy.numberMap.get(node.id)} ${node.title}`;
+    return `${hierarchy.numberMap.get(node.id)} ${node.title}`; 
   }, [selectedScopeId, hierarchy]);
 
   const toggleSection = (key) => {
