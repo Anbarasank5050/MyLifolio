@@ -56,14 +56,33 @@ import {
   ZoomIn,
   CheckSquare,
   Sliders,
-  Database
+  Database,
+  LogOut
 } from 'lucide-react';
+import AuthScreen from './AuthScreen.jsx';
+import { isSupabaseConfigured, supabase } from './lib/supabase.js';
 
 // ============================================================================
 // UTILITY HELPERS & CONSTANTS
 // ============================================================================
 
 const STORAGE_KEY = 'kinetix_lms_v1_state';
+const LEGACY_MIGRATION_KEY = `${STORAGE_KEY}_account_migrated`;
+
+const isValidAppState = (state) =>
+  Boolean(state && Array.isArray(state.nodes) && state.settings && typeof state.settings === 'object');
+
+const readStoredAppState = (key) => {
+  try {
+    const saved = localStorage.getItem(key);
+    if (!saved) return null;
+    const parsed = JSON.parse(saved);
+    return isValidAppState(parsed) ? parsed : null;
+  } catch (error) {
+    console.error('Failed to read saved learning data:', error);
+    return null;
+  }
+};
 
 const generateId = () => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -990,30 +1009,165 @@ const isDescendantOf = (potentialDescendantId, ancestorId, byId) => {
 // ============================================================================
 
 export default function App() {
-  // Load persistent state from localStorage
-  const [appState, setAppState] = useState(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && Array.isArray(parsed.nodes)) {
-          return parsed;
-        }
-      }
-    } catch (err) {
-      console.error('Failed to load Kinetix state:', err);
-    }
-    return createSeedData();
-  });
+  const [appState, setAppState] = useState(createSeedData);
+  const [authUser, setAuthUser] = useState(null);
+  const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
+  const [loadedUserId, setLoadedUserId] = useState(null);
+  const [dataError, setDataError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [syncStatus, setSyncStatus] = useState('synced');
+  const [syncError, setSyncError] = useState('');
+  const [syncRetry, setSyncRetry] = useState(0);
+  const [authError, setAuthError] = useState('');
+  const activeUserIdRef = useRef(null);
+  const syncQueueRef = useRef(Promise.resolve());
+  const [timerSeconds, setTimerSeconds] = useState((appState.settings.pomodoroMinutes || 25) * 60);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [timerTopicId, setTimerTopicId] = useState('top_pw_fixtures');
+  const [timerElapsedForLog, setTimerElapsedForLog] = useState(0);
+  const authenticatedUserId = authUser?.id;
+  const authenticatedUserName = authUser?.user_metadata?.full_name;
 
-  // Save automatically to localStorage on every state update
   useEffect(() => {
+    if (!isSupabaseConfigured) return undefined;
+
+    let active = true;
+    let authEventReceived = false;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      authEventReceived = true;
+      if (!active) return;
+      activeUserIdRef.current = session?.user?.id || null;
+      setAuthError('');
+      setLoadedUserId(null);
+      setDataError('');
+      setTimerRunning(false);
+      setAuthUser(session?.user || null);
+      setAuthReady(true);
+    });
+
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) setAuthError(error.message);
+      if (!authEventReceived) {
+        activeUserIdRef.current = data.session?.user?.id || null;
+        setAuthUser(data.session?.user || null);
+      }
+      setAuthReady(true);
+    }).catch((error) => {
+      if (!active) return;
+      activeUserIdRef.current = null;
+      setAuthError(error.message || 'Could not check your Supabase session.');
+      setAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authenticatedUserId || !supabase) return undefined;
+
+    let active = true;
+    const userId = authenticatedUserId;
+
+    const loadUserData = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('user_learning_data')
+          .select('app_state')
+          .eq('user_id', userId)
+          .maybeSingle();
+
+        if (error) throw error;
+
+        let state = data?.app_state;
+        if (data && !isValidAppState(state)) {
+          throw new Error('Your saved learning data has an unexpected format.');
+        }
+
+        if (!data) {
+          const userCacheKey = `${STORAGE_KEY}:${userId}`;
+          const cachedState = readStoredAppState(userCacheKey);
+          const legacyAlreadyMigrated = localStorage.getItem(LEGACY_MIGRATION_KEY) === 'true';
+          const legacyState = legacyAlreadyMigrated ? null : readStoredAppState(STORAGE_KEY);
+          state = cachedState || legacyState || createSeedData();
+
+          if (!cachedState && !legacyState && authenticatedUserName) {
+            state = {
+              ...state,
+              settings: { ...state.settings, userName: authenticatedUserName }
+            };
+          }
+
+          const { error: saveError } = await supabase
+            .from('user_learning_data')
+            .upsert({ user_id: userId, app_state: state, updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
+          if (saveError) throw saveError;
+        }
+
+        if (!active) return;
+        try {
+          localStorage.setItem(LEGACY_MIGRATION_KEY, 'true');
+        } catch (storageError) {
+          console.error('Could not mark local learning data as migrated:', storageError);
+        }
+        try {
+          localStorage.setItem(`${STORAGE_KEY}:${userId}`, JSON.stringify(state));
+        } catch (storageError) {
+          console.error('Could not cache this account’s learning data locally:', storageError);
+        }
+        setAppState(state);
+        setLoadedUserId(userId);
+        setSyncStatus('synced');
+        setSyncError('');
+      } catch (error) {
+        if (!active) return;
+        console.error('Failed to load account learning data:', error);
+        setDataError(error.message || 'Could not load your learning data.');
+      }
+    };
+
+    loadUserData();
+    return () => {
+      active = false;
+    };
+  }, [authenticatedUserId, authenticatedUserName, loadAttempt]);
+
+  useEffect(() => {
+    if (!authenticatedUserId || !supabase || loadedUserId !== authenticatedUserId) return undefined;
+
+    const userId = authenticatedUserId;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
-    } catch (err) {
-      console.error('Failed to persist state (possibly large image quota):', err);
+      localStorage.setItem(`${STORAGE_KEY}:${userId}`, JSON.stringify(appState));
+    } catch (error) {
+      console.error('Failed to cache learning data locally:', error);
     }
-  }, [appState]);
+
+    const timeoutId = setTimeout(async () => {
+      if (activeUserIdRef.current === userId) setSyncStatus('saving');
+      const save = syncQueueRef.current.then(async () => {
+        if (activeUserIdRef.current !== userId) return;
+        const { error } = await supabase
+          .from('user_learning_data')
+          .upsert({ user_id: userId, app_state: appState, updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
+        if (activeUserIdRef.current !== userId) return;
+        if (error) throw error;
+        setSyncStatus('synced');
+        setSyncError('');
+      });
+      syncQueueRef.current = save.catch((error) => {
+        console.error('Failed to sync learning data to Supabase:', error);
+        if (activeUserIdRef.current === userId) {
+          setSyncStatus('error');
+          setSyncError(error.message || 'Unknown Supabase sync error.');
+        }
+      });
+    }, 500);
+
+    return () => clearTimeout(timeoutId);
+  }, [appState, authenticatedUserId, loadedUserId, syncRetry]);
 
   // Apply Dark Mode class to document root
   useEffect(() => {
@@ -1035,17 +1189,21 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState(null);
   const [lightboxImage, setLightboxImage] = useState(null);
 
-  // Study / Pomodoro Timer State
-  const [timerSeconds, setTimerSeconds] = useState((appState.settings.pomodoroMinutes || 25) * 60);
-  const [timerRunning, setTimerRunning] = useState(false);
-  const [timerTopicId, setTimerTopicId] = useState('top_pw_fixtures');
-  const [timerElapsedForLog, setTimerElapsedForLog] = useState(0);
-
   const showToast = (msg, type = 'success') => {
     setToastMessage({ msg, type, id: Date.now() });
     setTimeout(() => {
       setToastMessage((prev) => (prev && Date.now() - prev.id >= 2900 ? null : prev));
     }, 3000);
+  };
+
+  const handleSignOut = async () => {
+    if (!supabase) return;
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      showToast(`Could not sign out: ${error.message}`, 'error');
+      return;
+    }
+    setTimerRunning(false);
   };
 
   // Pomodoro Interval Effect
@@ -1599,6 +1757,60 @@ export default function App() {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center">
+        <p className="text-sm text-slate-400">Connecting to your account…</p>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <AuthScreen initialError={authError} />;
+  }
+
+  if (loadedUserId !== authUser.id) {
+    if (dataError) {
+      return (
+        <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+          <section className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-6">
+            <h1 className="text-lg font-bold">Could not load your learning workspace</h1>
+            <p className="mt-2 text-sm text-slate-400">{dataError}</p>
+            <p className="mt-3 text-sm text-slate-400">
+              Confirm the user_learning_data table and its row-level security policies are installed using the project migration.
+            </p>
+            <div className="mt-6 flex gap-3">
+              <button
+                onClick={() => {
+                  setDataError('');
+                  setLoadAttempt((attempt) => attempt + 1);
+                }}
+                className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500"
+              >
+                Retry
+              </button>
+              <button
+                onClick={handleSignOut}
+                className="rounded-xl border border-slate-700 px-4 py-2 text-sm font-semibold text-slate-300 hover:bg-slate-800"
+              >
+                Sign out
+              </button>
+            </div>
+          </section>
+        </main>
+      );
+    }
+
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center">
+        <p className="text-sm text-slate-400">Loading your learning workspace…</p>
+      </div>
+    );
+  }
+
+  const accountName = authUser.user_metadata?.full_name || appState.settings.userName || authUser.email;
+  const syncLabel = syncStatus === 'saving' ? 'Saving changes…' : syncStatus === 'error' ? 'Cloud sync failed' : 'All changes synced';
+
   return (
     <div className="min-h-screen bg-slate-50/90 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col md:flex-row transition-colors duration-200 selection:bg-indigo-100 selection:text-indigo-900">
       {/* ====================================================================
@@ -1729,6 +1941,27 @@ export default function App() {
           </div>
         )}
 
+        <div className="px-4 pt-3 flex items-center justify-between gap-2">
+          {!sidebarCollapsed && (
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold text-slate-700 dark:text-slate-200">{accountName}</p>
+              <p className="truncate text-[10px] text-slate-400">{authUser.email}</p>
+            </div>
+          )}
+          <span
+            title={syncLabel}
+            className={`h-2 w-2 shrink-0 rounded-full ${syncStatus === 'error' ? 'bg-rose-500' : syncStatus === 'saving' ? 'bg-amber-400' : 'bg-emerald-500'}`}
+          />
+          <button
+            onClick={handleSignOut}
+            className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-slate-800"
+            title="Sign out"
+            aria-label="Sign out"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+
         {/* Footer Settings & Theme Toggle */}
         <div className="p-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
           <button
@@ -1795,6 +2028,14 @@ export default function App() {
           >
             <Settings className="w-4 h-4" />
           </button>
+          <button
+            onClick={handleSignOut}
+            className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+            aria-label="Sign out"
+            title="Sign out"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
         </div>
       </header>
 
@@ -1803,6 +2044,17 @@ export default function App() {
       ==================================================================== */}
       <main className="flex-1 pb-24 md:pb-10 overflow-x-hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
+          {syncStatus === 'error' && (
+            <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-200">
+              <span>Cloud sync failed: {syncError} Your changes are still cached in this browser.</span>
+              <button
+                onClick={() => setSyncRetry((attempt) => attempt + 1)}
+                className="rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold hover:bg-rose-100 dark:border-rose-800 dark:hover:bg-rose-900"
+              >
+                Retry sync
+              </button>
+            </div>
+          )}
           {activeTab === 'dashboard' && (
             <DashboardView
               appState={appState}
@@ -5532,10 +5784,10 @@ function SettingsModal({ appState, setAppState, onClose, showToast, createSeedDa
         <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-3">
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
             <Database className="w-4 h-4 text-indigo-500" />
-            <span>Local Persistence & JSON Backup</span>
+            <span>Account Cloud Sync & JSON Backup</span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            All changes auto-save locally in your browser. Export a full JSON snapshot to sync across mobile and desktop.
+            Changes sync to your private account and are cached in this browser. Export a JSON snapshot for an extra backup.
           </p>
           <div className="flex flex-wrap gap-2">
             <button
